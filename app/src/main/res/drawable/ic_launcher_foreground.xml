@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle outer NFC pulse ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,19 A35,35 0 1,1 53.99,19"
+        android:strokeWidth="1.8"
+        android:strokeColor="#332979FF" />
+    <!-- Thermometer body outline -->
+    <path
+        android:fillColor="#0D2144"
+        android:pathData="M54,26 C49.58,26 46,29.58 46,34 L46,58.3 C42.41,60.75 40,64.86 40,69.5 C40,77.23 46.27,83.5 54,83.5 C61.73,83.5 68,77.23 68,69.5 C68,64.86 65.59,60.75 62,58.3 L62,34 C62,29.58 58.42,26 54,26 Z"
+        android:strokeWidth="2.8"
+        android:strokeColor="#38BDF8" />
+    <!-- Liquid mercury/blue fill -->
+    <path
+        android:fillColor="#2979FF"
+        android:pathData="M51,42 L57,42 L57,61.6 C60.2,62.9 62.5,66.0 62.5,69.5 C62.5,74.2 58.7,78.0 54,78.0 C49.3,78.0 45.5,74.2 45.5,69.5 C45.5,66.0 47.8,62.9 51,61.6 Z" />
+    <!-- Bright cyan highlight bulb center -->
+    <path
+        android:fillColor="#7DD3FC"
+        android:pathData="M54,65.5 A4,4 0 1,1 53.99,65.5" />
+    <!-- NFC Signal Waves right side -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M67,37 C70.5,40.5 70.5,46.5 67,50"
+        android:strokeWidth="2.4"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M72.5,33 C78,38.5 78,48.5 72.5,54"
+        android:strokeWidth="2.4"
+        android:strokeColor="#2979FF"
+        android:strokeLineCap="round" />
+</vector>
