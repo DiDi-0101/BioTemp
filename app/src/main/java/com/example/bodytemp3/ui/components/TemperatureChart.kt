@@ -1,5 +1,11 @@
 package com.example.bodytemp3.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +37,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -104,6 +111,24 @@ fun TemperatureHistoryChart(
         val values = remember(recordsAsc, unit) {
             recordsAsc.map { unit.fromCelsius(it.bodyTempCelsius) }
         }
+
+        // Slow continuous tracer phase (0..1 over 6 seconds).
+        // Read inside Canvas draw scope only so animation never triggers recompositions.
+        val infiniteTransition = rememberInfiniteTransition(label = "chartDotTracer")
+        val tracerCycleState = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 6000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "tracerCycle"
+        )
+
+        val linePath = remember { Path() }
+        val fillPath = remember { Path() }
+        val trailPath = remember { Path() }
+        val pathMeasure = remember { PathMeasure() }
 
         // Compute clean Y-axis bounds with padding
         val minVal = values.min()
@@ -276,26 +301,25 @@ fun TemperatureHistoryChart(
 
                     // Compute point positions
                     val points = computePlotPoints(recordsAsc, values, padH, plotW, ::yForValue)
+                    val cycle = tracerCycleState.value
 
                     if (points.size >= 2) {
                         // Build smooth curve path
-                        val linePath = Path().apply {
-                            moveTo(points.first().x, points.first().y)
-                            for (i in 0 until points.lastIndex) {
-                                val p0 = points[i]
-                                val p1 = points[i + 1]
-                                val midX = (p0.x + p1.x) / 2f
-                                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
-                            }
+                        linePath.reset()
+                        linePath.moveTo(points.first().x, points.first().y)
+                        for (i in 0 until points.lastIndex) {
+                            val p0 = points[i]
+                            val p1 = points[i + 1]
+                            val midX = (p0.x + p1.x) / 2f
+                            linePath.cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
                         }
 
                         // Area gradient fill under curve
-                        val fillPath = Path().apply {
-                            addPath(linePath)
-                            lineTo(points.last().x, padV + plotH)
-                            lineTo(points.first().x, padV + plotH)
-                            close()
-                        }
+                        fillPath.reset()
+                        fillPath.addPath(linePath)
+                        fillPath.lineTo(points.last().x, padV + plotH)
+                        fillPath.lineTo(points.first().x, padV + plotH)
+                        fillPath.close()
 
                         drawPath(
                             path = fillPath,
@@ -367,6 +391,115 @@ fun TemperatureHistoryChart(
                             color = if (isSelected) PureWhite else PureBlack,
                             radius = radius * 0.48f,
                             center = pt
+                        )
+                    }
+
+                    // Animated slow blue dot following the curve to the latest measurement
+                    if (points.size >= 2) {
+                        pathMeasure.setPath(linePath, forceClosed = false)
+                        val totalLength = pathMeasure.length
+                        if (totalLength > 0f) {
+                            val travelFraction = 0.78f
+                            if (cycle <= travelFraction) {
+                                // Smooth slow glide along curve from oldest to latest measurement
+                                val travelProgress = (cycle / travelFraction).coerceIn(0f, 1f)
+                                val currentDistance = totalLength * travelProgress
+                                val dotPos = pathMeasure.getPosition(currentDistance)
+
+                                // Fade in gently at the start of the path
+                                val fadeIn = (travelProgress / 0.07f).coerceIn(0f, 1f)
+
+                                // Short glowing blue tail along the curve right behind the dot
+                                val trailLength = (totalLength * 0.14f).coerceAtMost(currentDistance)
+                                if (trailLength > 1f) {
+                                    trailPath.reset()
+                                    pathMeasure.getSegment(
+                                        startDistance = currentDistance - trailLength,
+                                        stopDistance = currentDistance,
+                                        destination = trailPath,
+                                        startWithMoveTo = true
+                                    )
+                                    drawPath(
+                                        path = trailPath,
+                                        color = CyanGlow.copy(alpha = 0.55f * fadeIn),
+                                        style = Stroke(
+                                            width = 4.5.dp.toPx(),
+                                            cap = StrokeCap.Round,
+                                            join = StrokeJoin.Round
+                                        )
+                                    )
+                                }
+
+                                // Outer soft blue halo
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            BrightBlueAccent.copy(alpha = 0.70f * fadeIn),
+                                            CyanGlow.copy(alpha = 0.28f * fadeIn),
+                                            Color.Transparent
+                                        ),
+                                        center = dotPos,
+                                        radius = 15.dp.toPx()
+                                    ),
+                                    radius = 15.dp.toPx(),
+                                    center = dotPos
+                                )
+
+                                // Main blue dot + crisp luminous core
+                                drawCircle(
+                                    color = BrightBlueAccent.copy(alpha = fadeIn),
+                                    radius = 5.4.dp.toPx(),
+                                    center = dotPos
+                                )
+                                drawCircle(
+                                    color = IceBlue.copy(alpha = fadeIn),
+                                    radius = 2.4.dp.toPx(),
+                                    center = dotPos
+                                )
+                            } else {
+                                // Arrived at latest measurement: soft pulse ripple before looping
+                                val pulseProgress = ((cycle - travelFraction) / (1f - travelFraction)).coerceIn(0f, 1f)
+                                val latestPt = points.last()
+                                val rippleRadius = (5.4f + 13f * pulseProgress).dp.toPx()
+                                val rippleAlpha = (1f - pulseProgress) * 0.75f
+
+                                drawCircle(
+                                    color = CyanGlow.copy(alpha = rippleAlpha),
+                                    radius = rippleRadius,
+                                    center = latestPt,
+                                    style = Stroke(width = 2.dp.toPx())
+                                )
+                                drawCircle(
+                                    color = BrightBlueAccent.copy(alpha = (1f - pulseProgress * 0.7f)),
+                                    radius = 5.4.dp.toPx(),
+                                    center = latestPt
+                                )
+                                drawCircle(
+                                    color = IceBlue.copy(alpha = (1f - pulseProgress * 0.7f)),
+                                    radius = 2.4.dp.toPx(),
+                                    center = latestPt
+                                )
+                            }
+                        }
+                    } else if (points.size == 1) {
+                        val latestPt = points.first()
+                        val rippleRadius = (5.4f + 12f * cycle).dp.toPx()
+                        val rippleAlpha = (1f - cycle) * 0.65f
+                        drawCircle(
+                            color = CyanGlow.copy(alpha = rippleAlpha),
+                            radius = rippleRadius,
+                            center = latestPt,
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                        drawCircle(
+                            color = BrightBlueAccent,
+                            radius = 5.2.dp.toPx(),
+                            center = latestPt
+                        )
+                        drawCircle(
+                            color = IceBlue,
+                            radius = 2.2.dp.toPx(),
+                            center = latestPt
                         )
                     }
                 }

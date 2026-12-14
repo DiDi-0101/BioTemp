@@ -3,20 +3,27 @@ package com.example.bodytemp3.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.bodytemp3.analytics.WellnessAnalytics
+import com.example.bodytemp3.analytics.WellnessSnapshot
 import com.example.bodytemp3.data.BioTempDatabase
+import com.example.bodytemp3.data.ReminderSchedule
+import com.example.bodytemp3.data.SymptomTag
 import com.example.bodytemp3.data.TemperatureRecord
 import com.example.bodytemp3.data.UserPreferences
 import com.example.bodytemp3.data.UserPreferencesRepository
+import com.example.bodytemp3.export.ReportExporter
 import com.example.bodytemp3.nfc.BodyTempEstimator
 import com.example.bodytemp3.nfc.BodyTempLocation
 import com.example.bodytemp3.nfc.Ntag5SensorState
 import com.example.bodytemp3.nfc.TemperatureUnit
+import com.example.bodytemp3.reminders.ReminderScheduler
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -39,11 +46,14 @@ data class BioTempUiState(
     val unit: TemperatureUnit = TemperatureUnit.CELSIUS,
     val location: BodyTempLocation = BodyTempLocation.ARM,
     val autoSaveOnScan: Boolean = false,
+    val basalTrackingEnabled: Boolean = false,
+    val reminderSchedule: ReminderSchedule = ReminderSchedule(),
     val allRecordsDesc: List<TemperatureRecord> = emptyList(),
     val filteredRecordsAsc: List<TemperatureRecord> = emptyList(),
     val filteredRecordsDesc: List<TemperatureRecord> = emptyList(),
     val selectedRange: HistoryRange = HistoryRange.DAYS_7,
-    val stats: TemperatureStats? = null
+    val stats: TemperatureStats? = null,
+    val wellness: WellnessSnapshot = WellnessAnalytics.analyze(emptyList())
 ) {
     val activeSkinTempCelsius: Float?
         get() = when (val state = sensorState) {
@@ -79,6 +89,7 @@ sealed interface BioTempUiEvent {
 
 class BioTempViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val appContext = application.applicationContext
     private val dao = BioTempDatabase.getInstance(application).temperatureRecordDao()
     private val preferencesRepo = UserPreferencesRepository(application)
 
@@ -88,8 +99,16 @@ class BioTempViewModel(application: Application) : AndroidViewModel(application)
     private val _events = MutableSharedFlow<BioTempUiEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
-    // Track whether the current continuous NFC touch session has already been auto-saved
     private var autoSavedCurrentTouch = false
+
+    init {
+        viewModelScope.launch {
+            val prefs = preferencesRepo.preferencesFlow.first()
+            if (prefs.reminderSchedule.enabled) {
+                ReminderScheduler.applySchedule(appContext, prefs.reminderSchedule)
+            }
+        }
+    }
 
     val uiState: StateFlow<BioTempUiState> = combine(
         sensorStateFlow,
@@ -120,17 +139,21 @@ class BioTempViewModel(application: Application) : AndroidViewModel(application)
         } else {
             null
         }
+        val wellness = WellnessAnalytics.analyze(allDesc, nowMillis = now)
 
         BioTempUiState(
             sensorState = sensorState,
             unit = prefs.unit,
             location = prefs.location,
             autoSaveOnScan = prefs.autoSaveOnScan,
+            basalTrackingEnabled = prefs.basalTrackingEnabled,
+            reminderSchedule = prefs.reminderSchedule,
             allRecordsDesc = allDesc,
             filteredRecordsAsc = filteredAsc,
             filteredRecordsDesc = filteredDesc,
             selectedRange = range,
-            stats = stats
+            stats = stats,
+            wellness = wellness
         )
     }.stateIn(
         scope = viewModelScope,
@@ -148,15 +171,18 @@ class BioTempViewModel(application: Application) : AndroidViewModel(application)
             val current = uiState.value
             if (current.autoSaveOnScan) {
                 autoSavedCurrentTouch = true
+                val estimatedBody = BodyTempEstimator.estimate(newState.skinTempCelsius, current.location)
                 saveReadingInternal(
                     skinCelsius = newState.skinTempCelsius,
-                    bodyCelsius = BodyTempEstimator.estimate(newState.skinTempCelsius, current.location),
+                    bodyCelsius = estimatedBody,
                     location = current.location,
                     tagId = newState.tagId,
                     timestampMillis = newState.timestampMillis,
                     source = TemperatureRecord.SOURCE_NTAG5,
                     note = "",
-                    announce = "Auto-saved ${current.unit.format(BodyTempEstimator.estimate(newState.skinTempCelsius, current.location))}"
+                    tags = emptySet(),
+                    isBasalMorning = false,
+                    announce = "Auto-saved ${current.unit.format(estimatedBody)}"
                 )
             }
         }
@@ -180,11 +206,57 @@ class BioTempViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setBasalTrackingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepo.setBasalTrackingEnabled(enabled)
+        }
+    }
+
+    fun setRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepo.setRemindersEnabled(enabled)
+            val updated = uiState.value.reminderSchedule.copy(enabled = enabled)
+            ReminderScheduler.applySchedule(appContext, updated)
+            _events.tryEmit(
+                BioTempUiEvent.ShowMessage(
+                    if (enabled) "3x daily reminders scheduled" else "Daily reminders turned off"
+                )
+            )
+        }
+    }
+
+    fun setReminderTime(slotIndex: Int, minutesFromMidnight: Int) {
+        viewModelScope.launch {
+            preferencesRepo.setReminderTime(slotIndex, minutesFromMidnight)
+            val current = uiState.value.reminderSchedule
+            val updated = when (slotIndex) {
+                0 -> current.copy(morningMinutes = minutesFromMidnight)
+                1 -> current.copy(afternoonMinutes = minutesFromMidnight)
+                else -> current.copy(eveningMinutes = minutesFromMidnight)
+            }
+            if (updated.enabled) {
+                ReminderScheduler.applySchedule(appContext, updated)
+            }
+            val slotLabel = when (slotIndex) {
+                0 -> "Morning"
+                1 -> "Afternoon"
+                else -> "Evening"
+            }
+            _events.tryEmit(
+                BioTempUiEvent.ShowMessage("$slotLabel reminder set to ${ReminderScheduler.formatMinutes(minutesFromMidnight)}")
+            )
+        }
+    }
+
     fun setHistoryRange(range: HistoryRange) {
         selectedRangeFlow.value = range
     }
 
-    fun saveCurrentSensorReading(note: String = "") {
+    fun saveCurrentSensorReading(
+        note: String = "",
+        tags: Set<SymptomTag> = emptySet(),
+        isBasalMorning: Boolean = false
+    ) {
         val current = uiState.value
         val skinCelsius = current.activeSkinTempCelsius ?: return
         val bodyCelsius = current.activeBodyTempCelsius ?: return
@@ -198,6 +270,8 @@ class BioTempViewModel(application: Application) : AndroidViewModel(application)
             timestampMillis = timestamp,
             source = TemperatureRecord.SOURCE_NTAG5,
             note = note.trim(),
+            tags = tags,
+            isBasalMorning = isBasalMorning,
             announce = "Saved ${current.unit.format(bodyCelsius)}"
         )
     }
@@ -206,6 +280,8 @@ class BioTempViewModel(application: Application) : AndroidViewModel(application)
         temperatureInCurrentUnit: Float,
         location: BodyTempLocation,
         note: String,
+        tags: Set<SymptomTag> = emptySet(),
+        isBasalMorning: Boolean = false,
         timestampMillis: Long = System.currentTimeMillis()
     ) {
         val currentUnit = uiState.value.unit
@@ -218,6 +294,8 @@ class BioTempViewModel(application: Application) : AndroidViewModel(application)
             timestampMillis = timestampMillis,
             source = TemperatureRecord.SOURCE_MANUAL,
             note = note.trim(),
+            tags = tags,
+            isBasalMorning = isBasalMorning,
             announce = "Logged ${currentUnit.format(bodyCelsius)}"
         )
     }
@@ -230,6 +308,8 @@ class BioTempViewModel(application: Application) : AndroidViewModel(application)
         timestampMillis: Long,
         source: String,
         note: String,
+        tags: Set<SymptomTag>,
+        isBasalMorning: Boolean,
         announce: String
     ) {
         viewModelScope.launch {
@@ -241,10 +321,41 @@ class BioTempViewModel(application: Application) : AndroidViewModel(application)
                     location = location.name,
                     tagId = tagId,
                     source = source,
-                    note = note
+                    note = note,
+                    tags = SymptomTag.toCsv(tags),
+                    isBasalMorning = isBasalMorning
                 )
             )
             _events.tryEmit(BioTempUiEvent.ShowMessage(announce))
+        }
+    }
+
+    fun exportCsv() {
+        val records = uiState.value.allRecordsDesc
+        if (records.isEmpty()) {
+            _events.tryEmit(BioTempUiEvent.ShowMessage("No readings to export yet"))
+            return
+        }
+        val ok = ReportExporter.shareCsv(appContext, records)
+        if (!ok) {
+            _events.tryEmit(BioTempUiEvent.ShowMessage("Could not create CSV export"))
+        }
+    }
+
+    fun exportDoctorPdf() {
+        val current = uiState.value
+        if (current.allRecordsDesc.isEmpty()) {
+            _events.tryEmit(BioTempUiEvent.ShowMessage("No readings to export yet"))
+            return
+        }
+        val ok = ReportExporter.shareDoctorPdf(
+            context = appContext,
+            recordsDesc = current.allRecordsDesc,
+            snapshot = current.wellness,
+            unit = current.unit
+        )
+        if (!ok) {
+            _events.tryEmit(BioTempUiEvent.ShowMessage("Could not create PDF report"))
         }
     }
 

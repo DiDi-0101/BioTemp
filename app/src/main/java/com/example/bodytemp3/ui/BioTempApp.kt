@@ -10,9 +10,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,14 +38,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DeviceThermostat
 import androidx.compose.material.icons.outlined.Nfc
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,11 +91,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.bodytemp3.analytics.BaselineStatus
+import com.example.bodytemp3.analytics.DaySlot
+import com.example.bodytemp3.analytics.WellnessAnalytics
+import com.example.bodytemp3.data.SymptomTag
 import com.example.bodytemp3.data.TemperatureRecord
 import com.example.bodytemp3.nfc.BodyTempLocation
 import com.example.bodytemp3.nfc.Ntag5SensorState
 import com.example.bodytemp3.nfc.TemperatureUnit
 import com.example.bodytemp3.ui.components.TemperatureHistoryChart
+import com.example.bodytemp3.ui.screens.InsightsScreen
 import com.example.bodytemp3.ui.theme.BioTempTheme
 import com.example.bodytemp3.ui.theme.BlueBorder
 import com.example.bodytemp3.ui.theme.BlueBorderSubtle
@@ -111,13 +126,15 @@ import java.util.Locale
 
 private enum class BioTempTab(val label: String, val icon: ImageVector) {
     MEASURE("Measure", Icons.Outlined.Nfc),
+    INSIGHTS("Insights", Icons.Outlined.AutoAwesome),
     HISTORY("History", Icons.AutoMirrored.Outlined.ShowChart)
 }
 
 @Composable
 fun BioTempApp(
     viewModel: BioTempViewModel,
-    onOpenNfcSettings: () -> Unit
+    onOpenNfcSettings: () -> Unit,
+    onToggleReminders: (Boolean) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -136,13 +153,20 @@ fun BioTempApp(
         onUnitSelected = viewModel::setUnit,
         onLocationSelected = viewModel::setLocation,
         onAutoSaveChanged = viewModel::setAutoSaveOnScan,
-        onSaveLiveReading = { viewModel.saveCurrentSensorReading() },
-        onSaveManualReading = { valueInUnit, location, note ->
-            viewModel.saveManualReading(valueInUnit, location, note)
+        onBasalTrackingChanged = viewModel::setBasalTrackingEnabled,
+        onToggleReminders = onToggleReminders,
+        onReminderTimeChanged = viewModel::setReminderTime,
+        onSaveLiveReading = { tags, isBasal ->
+            viewModel.saveCurrentSensorReading(tags = tags, isBasalMorning = isBasal)
+        },
+        onSaveManualReading = { valueInUnit, location, note, tags, isBasal ->
+            viewModel.saveManualReading(valueInUnit, location, note, tags, isBasal)
         },
         onRangeSelected = viewModel::setHistoryRange,
         onDeleteRecord = viewModel::deleteRecord,
         onClearAllHistory = viewModel::clearAllHistory,
+        onExportPdf = viewModel::exportDoctorPdf,
+        onExportCsv = viewModel::exportCsv,
         onOpenNfcSettings = onOpenNfcSettings
     )
 }
@@ -154,11 +178,16 @@ private fun BioTempScreenContent(
     onUnitSelected: (TemperatureUnit) -> Unit,
     onLocationSelected: (BodyTempLocation) -> Unit,
     onAutoSaveChanged: (Boolean) -> Unit,
-    onSaveLiveReading: () -> Unit,
-    onSaveManualReading: (Float, BodyTempLocation, String) -> Unit,
+    onBasalTrackingChanged: (Boolean) -> Unit,
+    onToggleReminders: (Boolean) -> Unit,
+    onReminderTimeChanged: (Int, Int) -> Unit,
+    onSaveLiveReading: (Set<SymptomTag>, Boolean) -> Unit,
+    onSaveManualReading: (Float, BodyTempLocation, String, Set<SymptomTag>, Boolean) -> Unit,
     onRangeSelected: (HistoryRange) -> Unit,
     onDeleteRecord: (TemperatureRecord) -> Unit,
     onClearAllHistory: () -> Unit,
+    onExportPdf: () -> Unit,
+    onExportCsv: () -> Unit,
     onOpenNfcSettings: () -> Unit,
     initialTab: BioTempTab = BioTempTab.MEASURE
 ) {
@@ -208,8 +237,18 @@ private fun BioTempScreenContent(
                     onAutoSaveChanged = onAutoSaveChanged,
                     onSaveLiveReading = onSaveLiveReading,
                     onOpenManualDialog = { showManualDialog = true },
+                    onOpenInsights = { activeTab = BioTempTab.INSIGHTS },
                     onOpenHistory = { activeTab = BioTempTab.HISTORY },
                     onOpenNfcSettings = onOpenNfcSettings
+                )
+
+                BioTempTab.INSIGHTS -> InsightsScreen(
+                    uiState = uiState,
+                    onBasalTrackingChanged = onBasalTrackingChanged,
+                    onToggleReminders = onToggleReminders,
+                    onReminderTimeChanged = onReminderTimeChanged,
+                    onExportPdf = onExportPdf,
+                    onExportCsv = onExportCsv
                 )
 
                 BioTempTab.HISTORY -> HistoryScreen(
@@ -217,7 +256,9 @@ private fun BioTempScreenContent(
                     onRangeSelected = onRangeSelected,
                     onOpenManualDialog = { showManualDialog = true },
                     onDeleteRecord = onDeleteRecord,
-                    onRequestClearAll = { showClearDialog = true }
+                    onRequestClearAll = { showClearDialog = true },
+                    onExportPdf = onExportPdf,
+                    onExportCsv = onExportCsv
                 )
             }
         }
@@ -227,9 +268,10 @@ private fun BioTempScreenContent(
         ManualTemperatureDialog(
             unit = uiState.unit,
             defaultLocation = uiState.location,
+            basalTrackingEnabled = uiState.basalTrackingEnabled,
             onDismiss = { showManualDialog = false },
-            onSave = { tempInUnit, location, note ->
-                onSaveManualReading(tempInUnit, location, note)
+            onSave = { tempInUnit, location, note, tags, isBasal ->
+                onSaveManualReading(tempInUnit, location, note, tags, isBasal)
                 showManualDialog = false
             }
         )
@@ -376,24 +418,24 @@ private fun BioTempBottomBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
             BioTempTab.entries.forEach { tab ->
-                val selected = tab == activeTab
-                val tint = if (selected) CyanGlow else SlateMuted
+                val isSelected = tab == activeTab
+                val tint = if (isSelected) CyanGlow else SlateMuted
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(if (selected) ElectricBlue.copy(alpha = 0.18f) else Color.Transparent)
+                        .background(if (isSelected) ElectricBlue.copy(alpha = 0.22f) else Color.Transparent)
                         .border(
                             width = 1.dp,
-                            color = if (selected) ElectricBlue.copy(alpha = 0.55f) else Color.Transparent,
+                            color = if (isSelected) CyanGlow.copy(alpha = 0.55f) else Color.Transparent,
                             shape = RoundedCornerShape(50)
                         )
                         .clickable { onTabSelected(tab) }
-                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
@@ -401,9 +443,9 @@ private fun BioTempBottomBar(
                         imageVector = tab.icon,
                         contentDescription = tab.label,
                         tint = tint,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (tab == BioTempTab.HISTORY && historyCount > 0) {
                             "${tab.label} ($historyCount)"
@@ -411,7 +453,8 @@ private fun BioTempBottomBar(
                             tab.label
                         },
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) PureWhite else SlateLight
+                        color = if (isSelected) PureWhite else SlateLight,
+                        maxLines = 1
                     )
                 }
             }
@@ -424,11 +467,15 @@ private fun MeasureScreen(
     uiState: BioTempUiState,
     onLocationSelected: (BodyTempLocation) -> Unit,
     onAutoSaveChanged: (Boolean) -> Unit,
-    onSaveLiveReading: () -> Unit,
+    onSaveLiveReading: (Set<SymptomTag>, Boolean) -> Unit,
     onOpenManualDialog: () -> Unit,
+    onOpenInsights: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenNfcSettings: () -> Unit
 ) {
+    var pendingTags by remember { mutableStateOf(emptySet<SymptomTag>()) }
+    var markAsBasal by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -436,9 +483,24 @@ private fun MeasureScreen(
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        TodayCheckInAndBaselineStrip(
+            uiState = uiState,
+            onOpenInsights = onOpenInsights
+        )
+
         LiveSensorHeroCard(
             uiState = uiState,
-            onSaveLiveReading = onSaveLiveReading,
+            pendingTags = pendingTags,
+            markAsBasal = markAsBasal,
+            onToggleTag = { tag ->
+                pendingTags = if (tag in pendingTags) pendingTags - tag else pendingTags + tag
+            },
+            onBasalChanged = { markAsBasal = it },
+            onSaveLiveReading = {
+                onSaveLiveReading(pendingTags, markAsBasal)
+                pendingTags = emptySet()
+                markAsBasal = false
+            },
             onOpenManualDialog = onOpenManualDialog,
             onOpenNfcSettings = onOpenNfcSettings
         )
@@ -461,8 +523,94 @@ private fun MeasureScreen(
 }
 
 @Composable
+private fun TodayCheckInAndBaselineStrip(
+    uiState: BioTempUiState,
+    onOpenInsights: () -> Unit
+) {
+    val baseline = uiState.wellness.baseline
+    val checkIn = uiState.wellness.circadian.todayCheckIn
+    val accent = when (baseline.status) {
+        BaselineStatus.NORMAL -> TempNormalCyan
+        BaselineStatus.SLIGHTLY_ELEVATED -> TempElevatedAmber
+        BaselineStatus.FEVER_ALERT -> TempFeverRed
+        BaselineStatus.LOW_SHIFT -> TempCoolBlue
+        BaselineStatus.COLLECTING -> CyanGlow
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MidnightCard)
+            .border(1.dp, BlueBorder, RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpenInsights)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = baseline.headline,
+                style = MaterialTheme.typography.labelLarge,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val baseText = baseline.baselineCelsius?.let {
+                "Baseline ${uiState.unit.format(it, 2)}"
+            } ?: "Tap for Insights & 3x Reminders"
+            Text(
+                text = baseText,
+                style = MaterialTheme.typography.labelMedium,
+                color = SlateLight
+            )
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MiniSlotDot("AM", checkIn.morningDone)
+            MiniSlotDot("Mid", checkIn.afternoonDone)
+            MiniSlotDot("PM", checkIn.eveningDone)
+        }
+    }
+}
+
+@Composable
+private fun MiniSlotDot(label: String, done: Boolean) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (done) ElectricBlue.copy(alpha = 0.25f) else PureBlack.copy(alpha = 0.5f))
+            .border(1.dp, if (done) CyanGlow.copy(alpha = 0.6f) else BlueBorderSubtle, RoundedCornerShape(8.dp))
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+            contentDescription = null,
+            tint = if (done) TempNormalCyan else SlateMuted,
+            modifier = Modifier.size(12.dp)
+        )
+        Spacer(modifier = Modifier.width(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (done) PureWhite else SlateMuted
+        )
+    }
+}
+
+@Composable
 private fun LiveSensorHeroCard(
     uiState: BioTempUiState,
+    pendingTags: Set<SymptomTag>,
+    markAsBasal: Boolean,
+    onToggleTag: (SymptomTag) -> Unit,
+    onBasalChanged: (Boolean) -> Unit,
     onSaveLiveReading: () -> Unit,
     onOpenManualDialog: () -> Unit,
     onOpenNfcSettings: () -> Unit
@@ -574,16 +722,15 @@ private fun LiveSensorHeroCard(
             )
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         // Pulsing NFC Radar + Temperature Readout
         Box(
-            modifier = Modifier.size(190.dp),
+            modifier = Modifier.size(182.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val maxRadius = size.minDimension / 2f
-                // Base static subtle ring
                 drawCircle(
                     color = ElectricBlue.copy(alpha = 0.22f),
                     radius = maxRadius * 0.88f,
@@ -686,7 +833,73 @@ private fun LiveSensorHeroCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        // Quick Symptom / Medication tags for the reading being saved
+        if (bodyTempC != null) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Quick Tags (optional before saving)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateMuted
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SymptomTag.entries.forEach { tag ->
+                        val active = tag in pendingTags
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (active) ElectricBlue else PureBlack.copy(alpha = 0.55f))
+                                .border(
+                                    1.dp,
+                                    if (active) CyanGlow else BlueBorder,
+                                    RoundedCornerShape(50)
+                                )
+                                .clickable { onToggleTag(tag) }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = tag.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (active) PureWhite else SlateLight
+                            )
+                        }
+                    }
+                }
+
+                if (uiState.basalTrackingEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clickable { onBasalChanged(!markAsBasal) },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = markAsBasal,
+                            onCheckedChange = onBasalChanged,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = ElectricBlue,
+                                uncheckedColor = BlueBorder,
+                                checkmarkColor = PureWhite
+                            )
+                        )
+                        Text(
+                            text = "Mark as waking Basal (BBT) reading",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = IceBlue
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
 
         if (sensorState is Ntag5SensorState.NfcDisabled) {
             Button(
@@ -886,21 +1099,23 @@ private fun HistoryScreen(
     onRangeSelected: (HistoryRange) -> Unit,
     onOpenManualDialog: () -> Unit,
     onDeleteRecord: (TemperatureRecord) -> Unit,
-    onRequestClearAll: () -> Unit
+    onRequestClearAll: () -> Unit,
+    onExportPdf: () -> Unit,
+    onExportCsv: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Range selector + clear action
+        // Range selector + export/clear actions
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     HistoryRange.entries.forEach { range ->
                         val selected = range == uiState.selectedRange
                         Box(
@@ -913,7 +1128,7 @@ private fun HistoryScreen(
                                     shape = RoundedCornerShape(10.dp)
                                 )
                                 .clickable { onRangeSelected(range) }
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = range.label,
@@ -925,12 +1140,28 @@ private fun HistoryScreen(
                 }
 
                 if (uiState.allRecordsDesc.isNotEmpty()) {
-                    IconButton(onClick = onRequestClearAll) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteSweep,
-                            contentDescription = "Clear history",
-                            tint = SlateLight
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onExportPdf) {
+                            Icon(
+                                imageVector = Icons.Outlined.Description,
+                                contentDescription = "Share PDF Report",
+                                tint = CyanGlow
+                            )
+                        }
+                        IconButton(onClick = onExportCsv) {
+                            Icon(
+                                imageVector = Icons.Outlined.TableChart,
+                                contentDescription = "Export CSV",
+                                tint = IceBlue
+                            )
+                        }
+                        IconButton(onClick = onRequestClearAll) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteSweep,
+                                contentDescription = "Clear history",
+                                tint = SlateLight
+                            )
+                        }
                     }
                 }
             }
@@ -964,7 +1195,7 @@ private fun HistoryScreen(
             }
         }
 
-        // Interactive Diagram
+        // Interactive Diagram with slow curve-following blue dot animation
         item {
             TemperatureHistoryChart(
                 recordsAsc = uiState.filteredRecordsAsc,
@@ -1062,6 +1293,7 @@ private fun StatCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TemperatureRecordRow(
     record: TemperatureRecord,
@@ -1074,6 +1306,7 @@ private fun TemperatureRecordRow(
     } else {
         TemperatureUnit.CELSIUS
     }
+    val daySlot = DaySlot.fromTimestamp(record.timestampMillis)
 
     Row(
         modifier = Modifier
@@ -1109,15 +1342,15 @@ private fun TemperatureRecordRow(
 
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = formatRecordTimestamp(record.timestampMillis),
+                text = "${formatRecordTimestamp(record.timestampMillis)} • ${daySlot.label}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = SlateLight
             )
 
             Spacer(modifier = Modifier.height(6.dp))
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 TagBadge(
                     text = if (record.isNfcReading) "NTAG 5" else "Manual",
@@ -1127,17 +1360,29 @@ private fun TemperatureRecordRow(
                     text = record.bodyTempLocation.displayName,
                     color = CyanGlow
                 )
+                if (record.isBasalMorning) {
+                    TagBadge(text = "Basal", color = TempCoolBlue)
+                }
+                record.symptomTags.forEach { tag ->
+                    val tagColor = when {
+                        tag.isPositive -> TempNormalCyan
+                        tag.isMedication -> IceBlue
+                        else -> TempElevatedAmber
+                    }
+                    TagBadge(text = tag.label, color = tagColor)
+                }
                 record.skinTempCelsius?.let { skin ->
                     Text(
                         text = "Skin ${unit.format(skin, decimals = 1)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = SlateMuted
+                        color = SlateMuted,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                 }
             }
 
             if (record.note.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 Text(
                     text = record.note,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1173,16 +1418,20 @@ private fun TagBadge(text: String, color: Color) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ManualTemperatureDialog(
     unit: TemperatureUnit,
     defaultLocation: BodyTempLocation,
+    basalTrackingEnabled: Boolean,
     onDismiss: () -> Unit,
-    onSave: (Float, BodyTempLocation, String) -> Unit
+    onSave: (Float, BodyTempLocation, String, Set<SymptomTag>, Boolean) -> Unit
 ) {
     val defaultText = if (unit == TemperatureUnit.CELSIUS) "36.8" else "98.2"
     var tempText by remember(unit) { mutableStateOf(defaultText) }
     var location by remember(defaultLocation) { mutableStateOf(defaultLocation) }
+    var selectedTags by remember { mutableStateOf(emptySet<SymptomTag>()) }
+    var isBasal by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
 
     val parsed = tempText.replace(',', '.').toFloatOrNull()
@@ -1203,7 +1452,10 @@ private fun ManualTemperatureDialog(
         textContentColor = SlateLight,
         title = { Text("Log Body Temperature") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 OutlinedTextField(
                     value = tempText,
                     onValueChange = { tempText = it },
@@ -1270,6 +1522,64 @@ private fun ManualTemperatureDialog(
                     }
                 }
 
+                Text(
+                    text = "Symptoms & Medication (optional)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = SlateLight
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SymptomTag.entries.forEach { tag ->
+                        val active = tag in selectedTags
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (active) ElectricBlue else PureBlack)
+                                .border(
+                                    1.dp,
+                                    if (active) CyanGlow else BlueBorder,
+                                    RoundedCornerShape(50)
+                                )
+                                .clickable {
+                                    selectedTags = if (active) selectedTags - tag else selectedTags + tag
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = tag.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (active) PureWhite else SlateLight
+                            )
+                        }
+                    }
+                }
+
+                if (basalTrackingEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isBasal = !isBasal },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = isBasal,
+                            onCheckedChange = { isBasal = it },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = ElectricBlue,
+                                uncheckedColor = BlueBorder,
+                                checkmarkColor = PureWhite
+                            )
+                        )
+                        Text(
+                            text = "Waking Basal (BBT) reading",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = IceBlue
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
@@ -1288,7 +1598,7 @@ private fun ManualTemperatureDialog(
         },
         confirmButton = {
             Button(
-                onClick = { if (parsed != null && isValid) onSave(parsed, location, note) },
+                onClick = { if (parsed != null && isValid) onSave(parsed, location, note, selectedTags, isBasal) },
                 enabled = isValid,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ElectricBlue,
@@ -1318,14 +1628,15 @@ private fun formatRecordTimestamp(timestampMillis: Long): String {
 }
 
 private fun previewSampleRecords(): List<TemperatureRecord> {
-    val now = 1_765_400_000_000L
+    val now = 1_765_740_000_000L
     val hour = 3_600_000L
     return listOf(
-        TemperatureRecord(1, now - 18 * hour, 36.58f, 34.10f, BodyTempLocation.ARM.name, "E0040150A1B2C3D4"),
-        TemperatureRecord(2, now - 14 * hour, 36.74f, 34.35f, BodyTempLocation.ARM.name, "E0040150A1B2C3D4"),
-        TemperatureRecord(3, now - 10 * hour, 37.12f, 34.80f, BodyTempLocation.CHEST.name, "E0040150A1B2C3D4"),
-        TemperatureRecord(4, now - 6 * hour, 37.46f, 35.15f, BodyTempLocation.CHEST.name, "E0040150A1B2C3D4", note = "After walk"),
-        TemperatureRecord(5, now - 2 * hour, 36.91f, 34.50f, BodyTempLocation.ARM.name, "E0040150A1B2C3D4")
+        TemperatureRecord(1, now - 42 * hour, 36.45f, 34.05f, BodyTempLocation.ARM.name, "E0040150A1B2C3D4", isBasalMorning = true),
+        TemperatureRecord(2, now - 36 * hour, 36.82f, 34.40f, BodyTempLocation.ARM.name, "E0040150A1B2C3D4"),
+        TemperatureRecord(3, now - 30 * hour, 36.96f, 34.55f, BodyTempLocation.CHEST.name, "E0040150A1B2C3D4"),
+        TemperatureRecord(4, now - 18 * hour, 36.52f, 34.12f, BodyTempLocation.ARM.name, "E0040150A1B2C3D4", tags = SymptomTag.FEELING_GOOD.name, isBasalMorning = true),
+        TemperatureRecord(5, now - 10 * hour, 37.18f, 34.82f, BodyTempLocation.CHEST.name, "E0040150A1B2C3D4", tags = SymptomTag.WORKOUT.name, note = "After walk"),
+        TemperatureRecord(6, now - 2 * hour, 36.88f, 34.48f, BodyTempLocation.ARM.name, "E0040150A1B2C3D4")
     )
 }
 
@@ -1333,18 +1644,20 @@ private fun previewSampleRecords(): List<TemperatureRecord> {
 @Composable
 private fun BioTempMeasurePreview() {
     val samplesAsc = previewSampleRecords()
+    val samplesDesc = samplesAsc.asReversed()
     val state = BioTempUiState(
         sensorState = Ntag5SensorState.Reading(
             tagId = "E0040150A1B2C3D4",
             skinTempCelsius = 34.45f,
-            timestampMillis = 1_765_400_000_000L
+            timestampMillis = 1_765_740_000_000L
         ),
         unit = TemperatureUnit.CELSIUS,
         location = BodyTempLocation.ARM,
-        allRecordsDesc = samplesAsc.asReversed(),
+        allRecordsDesc = samplesDesc,
         filteredRecordsAsc = samplesAsc,
-        filteredRecordsDesc = samplesAsc.asReversed(),
-        stats = TemperatureStats(36.58f, 36.96f, 37.46f, samplesAsc.size)
+        filteredRecordsDesc = samplesDesc,
+        stats = TemperatureStats(36.45f, 36.80f, 37.18f, samplesAsc.size),
+        wellness = WellnessAnalytics.analyze(samplesDesc, nowMillis = 1_765_740_000_000L)
     )
     BioTempTheme {
         BioTempScreenContent(
@@ -1353,13 +1666,55 @@ private fun BioTempMeasurePreview() {
             onUnitSelected = {},
             onLocationSelected = {},
             onAutoSaveChanged = {},
-            onSaveLiveReading = {},
-            onSaveManualReading = { _, _, _ -> },
+            onBasalTrackingChanged = {},
+            onToggleReminders = {},
+            onReminderTimeChanged = { _, _ -> },
+            onSaveLiveReading = { _, _ -> },
+            onSaveManualReading = { _, _, _, _, _ -> },
             onRangeSelected = {},
             onDeleteRecord = {},
             onClearAllHistory = {},
+            onExportPdf = {},
+            onExportCsv = {},
             onOpenNfcSettings = {},
             initialTab = BioTempTab.MEASURE
+        )
+    }
+}
+
+@Preview(name = "BioTemp Insights", showSystemUi = true)
+@Composable
+private fun BioTempInsightsPreview() {
+    val samplesAsc = previewSampleRecords()
+    val samplesDesc = samplesAsc.asReversed()
+    val state = BioTempUiState(
+        unit = TemperatureUnit.CELSIUS,
+        basalTrackingEnabled = true,
+        allRecordsDesc = samplesDesc,
+        filteredRecordsAsc = samplesAsc,
+        filteredRecordsDesc = samplesDesc,
+        stats = TemperatureStats(36.45f, 36.80f, 37.18f, samplesAsc.size),
+        wellness = WellnessAnalytics.analyze(samplesDesc, nowMillis = 1_765_740_000_000L)
+    )
+    BioTempTheme {
+        BioTempScreenContent(
+            uiState = state,
+            snackbarHostState = remember { SnackbarHostState() },
+            onUnitSelected = {},
+            onLocationSelected = {},
+            onAutoSaveChanged = {},
+            onBasalTrackingChanged = {},
+            onToggleReminders = {},
+            onReminderTimeChanged = { _, _ -> },
+            onSaveLiveReading = { _, _ -> },
+            onSaveManualReading = { _, _, _, _, _ -> },
+            onRangeSelected = {},
+            onDeleteRecord = {},
+            onClearAllHistory = {},
+            onExportPdf = {},
+            onExportCsv = {},
+            onOpenNfcSettings = {},
+            initialTab = BioTempTab.INSIGHTS
         )
     }
 }
@@ -1368,14 +1723,16 @@ private fun BioTempMeasurePreview() {
 @Composable
 private fun BioTempHistoryPreview() {
     val samplesAsc = previewSampleRecords()
+    val samplesDesc = samplesAsc.asReversed()
     val state = BioTempUiState(
         sensorState = Ntag5SensorState.WaitingForTag,
         unit = TemperatureUnit.FAHRENHEIT,
         location = BodyTempLocation.ARM,
-        allRecordsDesc = samplesAsc.asReversed(),
+        allRecordsDesc = samplesDesc,
         filteredRecordsAsc = samplesAsc,
-        filteredRecordsDesc = samplesAsc.asReversed(),
-        stats = TemperatureStats(36.58f, 36.96f, 37.46f, samplesAsc.size)
+        filteredRecordsDesc = samplesDesc,
+        stats = TemperatureStats(36.45f, 36.80f, 37.18f, samplesAsc.size),
+        wellness = WellnessAnalytics.analyze(samplesDesc, nowMillis = 1_765_740_000_000L)
     )
     BioTempTheme {
         BioTempScreenContent(
@@ -1384,11 +1741,16 @@ private fun BioTempHistoryPreview() {
             onUnitSelected = {},
             onLocationSelected = {},
             onAutoSaveChanged = {},
-            onSaveLiveReading = {},
-            onSaveManualReading = { _, _, _ -> },
+            onBasalTrackingChanged = {},
+            onToggleReminders = {},
+            onReminderTimeChanged = { _, _ -> },
+            onSaveLiveReading = { _, _ -> },
+            onSaveManualReading = { _, _, _, _, _ -> },
             onRangeSelected = {},
             onDeleteRecord = {},
             onClearAllHistory = {},
+            onExportPdf = {},
+            onExportCsv = {},
             onOpenNfcSettings = {},
             initialTab = BioTempTab.HISTORY
         )

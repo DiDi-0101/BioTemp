@@ -1,7 +1,9 @@
 package com.example.bodytemp3
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.nfc.NfcAdapter
 import android.nfc.Tag
@@ -12,7 +14,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import com.example.bodytemp3.nfc.Ntag5NfcReader
 import com.example.bodytemp3.nfc.Ntag5SensorState
 import com.example.bodytemp3.ui.BioTempApp
@@ -33,6 +37,16 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
     private val isForeground = AtomicBoolean(false)
     private var activeReadTask: Future<*>? = null
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setRemindersEnabled(true)
+        } else {
+            viewModel.setRemindersEnabled(false)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -46,7 +60,8 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
             BioTempTheme {
                 BioTempApp(
                     viewModel = viewModel,
-                    onOpenNfcSettings = { openNfcSettings() }
+                    onOpenNfcSettings = { openNfcSettings() },
+                    onToggleReminders = { enable -> handleReminderToggle(enable) }
                 )
             }
         }
@@ -110,6 +125,24 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
 
     override fun onTagDiscovered(tag: Tag) {
         startContinuousRead(tag)
+    }
+
+    private fun handleReminderToggle(enable: Boolean) {
+        if (!enable) {
+            viewModel.setRemindersEnabled(false)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        viewModel.setRemindersEnabled(true)
     }
 
     private fun handleNfcIntent(intent: Intent?) {
